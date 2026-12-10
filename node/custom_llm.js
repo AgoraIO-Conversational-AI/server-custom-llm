@@ -44,16 +44,53 @@ const MAX_TRANSCRIPT_LINES = 5000;
 const MAX_TRANSCRIPT_LINE_LENGTH = 2000;
 const SUPPORTED_REASONING_EFFORTS = new Set(['none', 'minimal', 'low', 'medium', 'high']);
 
+// Optional shared token for the LLM routes. When the caller's bearer equals it, the
+// server's own LLM_API_KEY is used upstream; otherwise the caller's bearer is passed
+// through as the upstream key. Requests without a bearer are rejected, so a public
+// deployment can never be used to spend the server's LLM_API_KEY anonymously.
+const CUSTOM_LLM_AUTH_TOKEN = (process.env.CUSTOM_LLM_AUTH_TOKEN || '').trim();
+
+function safeEqual(a, b) {
+  const ab = Buffer.from(String(a));
+  const bb = Buffer.from(String(b));
+  return ab.length === bb.length && timingSafeEqual(ab, bb);
+}
+
 /**
- * Get an OpenAI client for this request.
- * Uses API key from request headers if provided, otherwise falls back to env.
+ * Resolve which upstream API key a request may use.
+ * Returns { key } or { status, detail } on rejection.
+ */
+function resolveUpstreamKey(req) {
+  const authHeader = String(req.headers['authorization'] || '');
+  const bearer = /^bearer\s+/i.test(authHeader) ? authHeader.replace(/^bearer\s+/i, '').trim() : '';
+  if (!bearer) {
+    return { status: 401, detail: 'Missing Authorization: Bearer <key>' };
+  }
+  if (CUSTOM_LLM_AUTH_TOKEN && safeEqual(bearer, CUSTOM_LLM_AUTH_TOKEN)) {
+    if (!DEFAULT_LLM_API_KEY) {
+      return { status: 500, detail: 'Server LLM_API_KEY is not configured' };
+    }
+    return { key: DEFAULT_LLM_API_KEY };
+  }
+  return { key: bearer };
+}
+
+/** Express middleware for routes that call the upstream LLM. */
+function requireLlmAuth(req, res, next) {
+  const resolved = resolveUpstreamKey(req);
+  if (!resolved.key) {
+    return res.status(resolved.status).json({ detail: resolved.detail });
+  }
+  req.upstreamApiKey = resolved.key;
+  return next();
+}
+
+/**
+ * Get an OpenAI client for this request, using the key resolved by requireLlmAuth.
  */
 function getOpenAIClient(req) {
-  const authHeader = req.headers['authorization'] || '';
-  const bearerKey = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
-  const apiKey = bearerKey || DEFAULT_LLM_API_KEY;
   return new OpenAI({
-    apiKey,
+    apiKey: req.upstreamApiKey,
     baseURL: DEFAULT_LLM_BASE_URL,
   });
 }
@@ -837,7 +874,7 @@ function executeTools(toolCalls, appId, userId, channel) {
 
 // ─── Chat Completions Endpoint ───
 
-app.post('/chat/completions', async (req, res) => {
+app.post('/chat/completions', requireLlmAuth, async (req, res) => {
   try {
     // Log non-message fields to see what engine forwards
     const { messages: _msgs, ...reqMeta } = req.body;
@@ -1175,7 +1212,7 @@ const waitingMessages = [
 
 // ─── RAG-enhanced Chat Completions ───
 
-app.post('/rag/chat/completions', async (req, res) => {
+app.post('/rag/chat/completions', requireLlmAuth, async (req, res) => {
   try {
     logger.info(`Received RAG request: ${JSON.stringify(req.body)}`);
 

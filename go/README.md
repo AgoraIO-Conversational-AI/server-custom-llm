@@ -30,6 +30,9 @@ export LLM_API_KEY=sk-...
 
 Legacy env vars `YOUR_LLM_API_KEY` and `OPENAI_API_KEY` are also accepted.
 
+The LLM routes require `Authorization: Bearer <key>`; the server's `LLM_API_KEY` is used only
+when the bearer equals `CUSTOM_LLM_AUTH_TOKEN`. See the root README, "Authentication on the LLM routes".
+
 ### Run
 
 ```bash

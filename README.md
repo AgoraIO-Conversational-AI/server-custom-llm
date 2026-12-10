@@ -92,12 +92,25 @@ All three languages use the same env vars with backward-compatible fallbacks:
 
 | Variable       | Description              | Default                     |
 | -------------- | ------------------------ | --------------------------- |
-| `LLM_API_KEY`  | API key for LLM provider | _(required)_                |
+| `LLM_API_KEY`  | API key for LLM provider (used only with `CUSTOM_LLM_AUTH_TOKEN`) | _(optional)_ |
+| `CUSTOM_LLM_AUTH_TOKEN` | Shared token that lets callers use the server's `LLM_API_KEY` | _(unset)_ |
 | `LLM_BASE_URL` | LLM API base URL         | `https://api.openai.com/v1` |
 | `LLM_MODEL`    | Default model name       | `gpt-4o-mini`               |
 
 Legacy variables `YOUR_LLM_API_KEY` and `OPENAI_API_KEY` are also accepted as
 fallbacks for `LLM_API_KEY`.
+
+### Authentication on the LLM routes
+
+`/chat/completions` and `/rag/chat/completions` require `Authorization: Bearer <key>`
+(Agora ConvoAI sends the agent's `llm.api_key` this way). Requests without a bearer get
+**401**, so a publicly reachable server can never be used to spend your key anonymously.
+
+- **Pass-through (default):** the bearer is used as the upstream LLM key. Put your real
+  LLM key in the agent's `llm.api_key`, as in the example below.
+- **Server-held key:** set `CUSTOM_LLM_AUTH_TOKEN` to a long random string and
+  `LLM_API_KEY` to your LLM key, then use the token as the agent's `llm.api_key`. Only a
+  bearer equal to the token unlocks the server's key; any other bearer is passed through.
 
 ## Tool Execution
 
