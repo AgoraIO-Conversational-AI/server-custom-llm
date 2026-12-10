@@ -35,7 +35,8 @@ For the live PM2 process, that same `node/.env` file is the restart source of tr
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
-| `LLM_API_KEY` | Yes | - | OpenAI API key (or compatible) |
+| `LLM_API_KEY` | If token mode | - | OpenAI API key (or compatible); used only when the caller's bearer equals `CUSTOM_LLM_AUTH_TOKEN` |
+| `CUSTOM_LLM_AUTH_TOKEN` | No | - | Shared token unlocking the server's `LLM_API_KEY`; other bearers are passed through, no bearer = 401 |
 | `LLM_BASE_URL` | No | `https://api.openai.com/v1` | LLM API base URL |
 | `LLM_MODEL` | No | `gpt-4o-mini` | Model to use |
 | `LLM_REASONING_EFFORT` | No | unset | Default reasoning effort for GPT-5 reasoning models |

@@ -1,4 +1,5 @@
 import base64
+import hmac
 import os
 import json
 import traceback
@@ -10,7 +11,7 @@ from typing import List, Union, Dict, Optional
 from pydantic import BaseModel, HttpUrl
 
 from fastapi.responses import JSONResponse, StreamingResponse
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException
 import asyncio
 import random
 
@@ -37,6 +38,25 @@ LLM_API_KEY = (
 )
 LLM_BASE_URL = os.getenv("LLM_BASE_URL", "https://api.openai.com/v1")
 LLM_MODEL = os.getenv("LLM_MODEL", "gpt-4o-mini")
+
+# Optional shared token for the LLM routes. When the caller's bearer equals it, the
+# server's own LLM_API_KEY is used upstream; otherwise the caller's bearer is passed
+# through as the upstream key. Requests without a bearer are rejected, so a public
+# deployment can never be used to spend the server's LLM_API_KEY anonymously.
+CUSTOM_LLM_AUTH_TOKEN = os.getenv("CUSTOM_LLM_AUTH_TOKEN", "").strip()
+
+
+def resolve_upstream_key(authorization: Optional[str] = Header(default=None)) -> str:
+    """FastAPI dependency: return the upstream API key this request may use."""
+    auth = (authorization or "").strip()
+    bearer = auth[7:].strip() if auth[:7].lower() == "bearer " else ""
+    if not bearer:
+        raise HTTPException(status_code=401, detail="Missing Authorization: Bearer <key>")
+    if CUSTOM_LLM_AUTH_TOKEN and hmac.compare_digest(bearer, CUSTOM_LLM_AUTH_TOKEN):
+        if not LLM_API_KEY:
+            raise HTTPException(status_code=500, detail="Server LLM_API_KEY is not configured")
+        return LLM_API_KEY
+    return bearer
 
 
 class TextContent(BaseModel):
@@ -236,12 +256,14 @@ async def execute_tools(tool_calls, app_id, user_id, channel):
 
 
 @app.post("/chat/completions")
-async def create_chat_completion(request: ChatCompletionRequest):
+async def create_chat_completion(
+    request: ChatCompletionRequest, upstream_key: str = Depends(resolve_upstream_key)
+):
     try:
         logger.info(f"Received request: {request.model_dump_json()}")
         model = request.model or LLM_MODEL
         app_id, user_id, channel = extract_context(request)
-        client = AsyncOpenAI(api_key=LLM_API_KEY, base_url=LLM_BASE_URL)
+        client = AsyncOpenAI(api_key=upstream_key, base_url=LLM_BASE_URL)
         tools = get_tools_for_request(request)
 
         # Build messages with conversation history
@@ -409,7 +431,9 @@ waiting_messages = [
 
 
 @app.post("/rag/chat/completions")
-async def create_rag_chat_completion(request: ChatCompletionRequest):
+async def create_rag_chat_completion(
+    request: ChatCompletionRequest, upstream_key: str = Depends(resolve_upstream_key)
+):
     try:
         logger.info(f"Received RAG request: {request.model_dump_json()}")
         model = request.model or LLM_MODEL
@@ -449,7 +473,7 @@ async def create_rag_chat_completion(request: ChatCompletionRequest):
             refacted_messages = refact_messages(retrieved_context, messages)
 
             # Request LLM completion
-            client = AsyncOpenAI(api_key=LLM_API_KEY, base_url=LLM_BASE_URL)
+            client = AsyncOpenAI(api_key=upstream_key, base_url=LLM_BASE_URL)
             response = await client.chat.completions.create(
                 model=model,
                 messages=refacted_messages,

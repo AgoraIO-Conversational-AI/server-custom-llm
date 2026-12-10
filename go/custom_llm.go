@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -90,20 +91,67 @@ type Server struct {
 	logger    *slog.Logger
 	convStore *ConversationStore
 	model     string
+	apiKey    string
+	baseURL   string
+	authToken string
 }
 
-// NewServer creates a new server instance.
-func NewServer(apiKey, baseURL, model string) *Server {
+// newOpenAIClient builds a client for the configured base URL with the given key.
+func newOpenAIClient(apiKey, baseURL string) *openai.Client {
 	config := openai.DefaultConfig(apiKey)
 	if baseURL != "" && baseURL != "https://api.openai.com/v1" {
 		config.BaseURL = baseURL
 	}
+	return openai.NewClientWithConfig(config)
+}
+
+// NewServer creates a new server instance.
+func NewServer(apiKey, baseURL, model string) *Server {
 	return &Server{
-		client:    openai.NewClientWithConfig(config),
+		client:    newOpenAIClient(apiKey, baseURL),
 		logger:    slog.New(slog.NewJSONHandler(os.Stdout, nil)),
 		convStore: NewConversationStore(),
 		model:     model,
+		apiKey:    apiKey,
+		baseURL:   baseURL,
+		authToken: strings.TrimSpace(os.Getenv("CUSTOM_LLM_AUTH_TOKEN")),
 	}
+}
+
+// requireLLMAuth guards routes that call the upstream LLM. A request must carry
+// "Authorization: Bearer <key>". If the bearer equals CUSTOM_LLM_AUTH_TOKEN the
+// server's own LLM_API_KEY is used upstream; otherwise the bearer itself is passed
+// through as the upstream key. The server key is never used for anonymous callers.
+func (s *Server) requireLLMAuth(c *gin.Context) {
+	auth := c.GetHeader("Authorization")
+	bearer := ""
+	if len(auth) > 7 && strings.EqualFold(auth[:7], "bearer ") {
+		bearer = strings.TrimSpace(auth[7:])
+	}
+	if bearer == "" {
+		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"detail": "Missing Authorization: Bearer <key>"})
+		return
+	}
+	if s.authToken != "" && subtle.ConstantTimeCompare([]byte(bearer), []byte(s.authToken)) == 1 {
+		if s.apiKey == "" {
+			c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"detail": "Server LLM_API_KEY is not configured"})
+			return
+		}
+		c.Set("llmClient", s.client)
+	} else {
+		c.Set("llmClient", newOpenAIClient(bearer, s.baseURL))
+	}
+	c.Next()
+}
+
+// clientFor returns the upstream client chosen by requireLLMAuth for this request.
+func (s *Server) clientFor(c *gin.Context) *openai.Client {
+	if v, ok := c.Get("llmClient"); ok {
+		if cl, ok := v.(*openai.Client); ok {
+			return cl
+		}
+	}
+	return s.client
 }
 
 // extractContext gets appId, userId, channel from the request context.
@@ -403,7 +451,7 @@ func (s *Server) handleChatCompletion(c *gin.Context) {
 				req.Tools = tools
 			}
 
-			response, err := s.client.CreateChatCompletion(c.Request.Context(), req)
+			response, err := s.clientFor(c).CreateChatCompletion(c.Request.Context(), req)
 			if err != nil {
 				s.sendError(c, http.StatusInternalServerError, err)
 				return
@@ -477,7 +525,7 @@ func (s *Server) handleChatCompletion(c *gin.Context) {
 			req.Tools = tools
 		}
 
-		stream, err := s.client.CreateChatCompletionStream(c.Request.Context(), req)
+		stream, err := s.clientFor(c).CreateChatCompletionStream(c.Request.Context(), req)
 		if err != nil {
 			s.sendError(c, http.StatusInternalServerError, err)
 			return
@@ -677,7 +725,7 @@ func (s *Server) handleRAGChatCompletion(c *gin.Context) {
 		req.Tools = toolsToOpenAI(request.Tools)
 	}
 
-	stream, err := s.client.CreateChatCompletionStream(c.Request.Context(), req)
+	stream, err := s.clientFor(c).CreateChatCompletionStream(c.Request.Context(), req)
 	if err != nil {
 		s.sendError(c, http.StatusInternalServerError, err)
 		return
@@ -755,8 +803,8 @@ func (s *Server) setupRoutes(r *gin.Engine) {
 		c.JSON(http.StatusOK, gin.H{"status": "ok"})
 	})
 	r.POST("/audio/chat/completions", s.handleAudioChatCompletion)
-	r.POST("/chat/completions", s.handleChatCompletion)
-	r.POST("/rag/chat/completions", s.handleRAGChatCompletion)
+	r.POST("/chat/completions", s.requireLLMAuth, s.handleChatCompletion)
+	r.POST("/rag/chat/completions", s.requireLLMAuth, s.handleRAGChatCompletion)
 }
 
 func getEnv(key, fallback string) string {

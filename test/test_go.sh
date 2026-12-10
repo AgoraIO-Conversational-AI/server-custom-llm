@@ -10,6 +10,9 @@
 set -euo pipefail
 
 BASE_URL="${1:-http://localhost:8102}"
+# LLM routes require a bearer (passed through as the upstream key). A fake key is fine:
+# the upstream call fails, which these tests tolerate.
+TEST_BEARER="${TEST_BEARER:-sk-test-not-a-real-key}"
 PASS=0
 FAIL=0
 
@@ -66,13 +69,13 @@ assert_contains() {
 # Curl wrapper that tolerates timeout (exit 28) for SSE streams.
 curl_status() {
     local status
-    status=$(curl -s -o /dev/null -w "%{http_code}" --max-time 5 "$@") || true
+    status=$(curl -s -o /dev/null -w "%{http_code}" --max-time 5 -H "Authorization: Bearer ${TEST_BEARER}" "$@") || true
     echo "$status"
 }
 
 # Curl wrapper that returns response body.
 curl_body() {
-    curl -s --max-time 5 "$@" || true
+    curl -s --max-time 5 -H "Authorization: Bearer ${TEST_BEARER}" "$@" || true
 }
 
 echo "========================================="
@@ -93,7 +96,7 @@ assert_status_oneof "/chat/completions streaming accepted" "$status" "200" "500"
 echo ""
 
 echo "--- Test: /chat/completions streaming returns SSE content-type ---"
-ct=$(curl -s -o /dev/null -w "%{content_type}" --max-time 5 -X POST "${BASE_URL}/chat/completions" \
+ct=$(curl -s -o /dev/null -w "%{content_type}" --max-time 5 -H "Authorization: Bearer ${TEST_BEARER}" -X POST "${BASE_URL}/chat/completions" \
     -H "Content-Type: application/json" \
     -d '{"messages":[{"role":"user","content":"Hello"}],"stream":true,"model":"gpt-4o-mini"}' || true)
 assert_contains "/chat/completions returns text/event-stream" "$ct" "text/event-stream"
@@ -135,7 +138,7 @@ assert_contains "RAG response contains waiting_msg" "$resp" "waiting_msg"
 echo ""
 
 echo "--- Test: /rag/chat/completions returns SSE content-type ---"
-ct=$(curl -s -o /dev/null -w "%{content_type}" --max-time 5 -X POST "${BASE_URL}/rag/chat/completions" \
+ct=$(curl -s -o /dev/null -w "%{content_type}" --max-time 5 -H "Authorization: Bearer ${TEST_BEARER}" -X POST "${BASE_URL}/rag/chat/completions" \
     -H "Content-Type: application/json" \
     -d '{"messages":[{"role":"user","content":"Tell me about Agora ConvoAI"}],"stream":true,"model":"gpt-4o-mini"}' || true)
 assert_contains "/rag/chat/completions returns text/event-stream" "$ct" "text/event-stream"
@@ -158,6 +161,27 @@ echo ""
 # ===========================================
 # FAILURE PATH
 # ===========================================
+
+echo "--- Test: /chat/completions without Authorization is rejected ---"
+status=$(curl -s -o /dev/null -w "%{http_code}" --max-time 5 -X POST "${BASE_URL}/chat/completions" \
+    -H "Content-Type: application/json" \
+    -d '{"messages":[{"role":"user","content":"Hello"}],"stream":true}' || true)
+assert_status "/chat/completions without bearer returns 401" "$status" "401"
+echo ""
+
+echo "--- Test: /rag/chat/completions without Authorization is rejected ---"
+status=$(curl -s -o /dev/null -w "%{http_code}" --max-time 5 -X POST "${BASE_URL}/rag/chat/completions" \
+    -H "Content-Type: application/json" \
+    -d '{"messages":[{"role":"user","content":"Hello"}],"stream":true}' || true)
+assert_status "/rag/chat/completions without bearer returns 401" "$status" "401"
+echo ""
+
+echo "--- Test: /chat/completions with non-bearer Authorization is rejected ---"
+status=$(curl -s -o /dev/null -w "%{http_code}" --max-time 5 -X POST "${BASE_URL}/chat/completions" \
+    -H "Content-Type: application/json" -H "Authorization: Basic Zm9vOmJhcg==" \
+    -d '{"messages":[{"role":"user","content":"Hello"}],"stream":true}' || true)
+assert_status "/chat/completions with Basic auth returns 401" "$status" "401"
+echo ""
 
 echo "--- Test: RAG stream=false rejected ---"
 status=$(curl_status -X POST "${BASE_URL}/rag/chat/completions" \

@@ -15,6 +15,10 @@
 ## Primary Controls
 
 - shared-secret protection on `/register-agent` and `/unregister-agent` when configured
+- `/chat/completions` and `/rag/chat/completions` require `Authorization: Bearer`; no bearer = 401.
+  The server's `LLM_API_KEY` is used only when the bearer equals `CUSTOM_LLM_AUTH_TOKEN`
+  (constant-time compare); any other bearer is passed through as the upstream key. Never add a
+  fallback from "no caller key" to the server key — it turns a public deployment into an open relay.
 - optional encrypted session memory with filesystem storage
 - bounded in-memory conversation history per session key
 - explicit agent registration lifecycle for Thymia / RTC capture
@@ -52,7 +56,7 @@ Do not log raw secrets, bearer tokens, or full signed headers.
 ## Current Gaps
 
 - no full CSRF-style concept is relevant here because this is not browser-form driven
-- auth on public LLM proxy routes is limited to the surrounding deployment model and caller contract
+- no rate limiting on the LLM routes; pass-through callers spend their own key, token callers the server's
 - security posture relies on correct env / secret provisioning and private deployment topology
 
 ## Related Deep Dives
